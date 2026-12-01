@@ -771,6 +771,10 @@ function BufferManager(manifests, mediaSource, video, options) {
   let _video = video;
   _video.addEventListener("timeupdate", handleTimeUpdate);
   _video.addEventListener("seeking", handleSeeking);
+  _video.addEventListener("waiting", handleChangeTypeStall);
+  _video.addEventListener("stalled", handleChangeTypeStall);
+  _video.addEventListener("playing", handleChangeTypeRecovered);
+  _video.addEventListener("ended", clearChangeTypeWatch);
   let _segments = {};
   let _segmentsKeys = [];
   let _playingSegment;
@@ -792,6 +796,18 @@ function BufferManager(manifests, mediaSource, video, options) {
   let _bufferingPeriodNumber;
   let _lastInitSegmentUrl;
   let _currentMimeCodec;
+  // changeType stall watch — deliberately separate from the without-changeType
+  // re-init machinery (_mseResetPending, _reinitializing, _resetBoundary, ...).
+  let _changeTypeWatchActive = false;
+  let _changeTypeBoundary = null;
+  let _changeTypeSafetyTimer = null;
+  let _changeTypeGraceTimer = null;
+
+  var CHANGE_TYPE_SAFETY_TIMEOUT_MS = 10000;
+  var CHANGE_TYPE_STALL_GRACE_MS = 5000;
+  var CHANGE_TYPE_PROGRESS_THRESHOLD_MS = 2000;
+  var CHANGE_TYPE_STALL_TOLERANCE_S = 0.5;
+
   let _initCallback = options.initCallback;
   let _maxBackwardBuffer = options.maxBackwardBuffer;
   let _appendWindowBoundaries = options.appendWindowBoundaries;
@@ -1309,9 +1325,7 @@ function BufferManager(manifests, mediaSource, video, options) {
       _bufferingPeriodNumber = periodNumber;
 
       if (isCodecChange && _useChangeType) {
-        logger.debug("changing source buffer type to: " + nextMimeCodec);
-        _currentMimeCodec = nextMimeCodec;
-        _sourceBuffer.changeType(nextMimeCodec);
+        performChangeType(nextMimeCodec, bufferInfo.segment.startTime);
       }
 
       logger.debug("fetching init segment");
@@ -1561,7 +1575,7 @@ function BufferManager(manifests, mediaSource, video, options) {
     var sourceBuffer = mediaSource.addSourceBuffer(mimeCodec);
     sourceBuffer.addEventListener("error", function (event) {
       logger.error("source buffer error: " + event);
-      dispatchVideoErrorEvent(error);
+      dispatchVideoErrorEvent(event);
     });
     return sourceBuffer;
   }
@@ -1630,11 +1644,13 @@ function BufferManager(manifests, mediaSource, video, options) {
   }
 
   function handleTimeUpdate(event) {
+    handleChangeTypeProgress();
     updatePlayingSegment();
     bufferVideo();
   }
 
   function handleSeeking(event) {
+    handleChangeTypeProgress();
     updatePlayingSegment();
     updateBufferingSegment();
     bufferVideo();
@@ -1642,6 +1658,162 @@ function BufferManager(manifests, mediaSource, video, options) {
 
   function dispatchVideoErrorEvent(error) {
     _eventEmitter.dispatchEvent("onVideoError", error);
+  }
+
+  /**
+   * Perform the CTA-5003-B §8.16 changeType call, immediately and at the codec
+   * boundary, and arm the stall watch that turns a device that cannot complete
+   * the transition into a clean FAIL instead of a harness timeout.
+   */
+  function performChangeType(nextMimeCodec, boundary) {
+    logger.debug("changing source buffer type to: " + nextMimeCodec);
+    try {
+      _sourceBuffer.changeType(nextMimeCodec);
+    } catch (error) {
+      failChangeTypeTransition(
+        "changeType unsupported for " +
+          nextMimeCodec +
+          " on this device: " +
+          (error && error.message ? error.message : error),
+      );
+      return;
+    }
+    _currentMimeCodec = nextMimeCodec;
+    _changeTypeWatchActive = true;
+    _changeTypeBoundary = boundary;
+    restartChangeTypeSafetyTimer();
+    handleChangeTypeProgress();
+    logger.debug(
+      "started changeType stall watch for " +
+        nextMimeCodec +
+        " at codec boundary " +
+        boundary,
+    );
+  }
+
+  /**
+   * Reset the wall-clock safety timer. Playback that keeps observing
+   * timeupdate near the codec boundary is healthy; a gap of
+   * CHANGE_TYPE_SAFETY_TIMEOUT_MS without one means the transition stalled.
+   */
+  function restartChangeTypeSafetyTimer() {
+    clearChangeTypeSafetyTimer();
+    _changeTypeSafetyTimer = setTimeout(function () {
+      if (_video.paused) {
+        logger.debug(
+          "changeType stall watch: playback is paused, not failing the transition",
+        );
+        return;
+      }
+      failChangeTypeTransition(
+        "TIMEOUT: no playback progress near the codec boundary at " +
+          _changeTypeBoundary +
+          " within " +
+          CHANGE_TYPE_SAFETY_TIMEOUT_MS / 1000 +
+          "s after changeType to " +
+          _currentMimeCodec,
+      );
+    }, CHANGE_TYPE_SAFETY_TIMEOUT_MS);
+  }
+
+  function handleChangeTypeProgress() {
+    if (!_changeTypeWatchActive || _changeTypeBoundary === null) return;
+    if (
+      _video.currentTime - _changeTypeBoundary >=
+      CHANGE_TYPE_PROGRESS_THRESHOLD_MS / 1000
+    ) {
+      logger.debug(
+        "playback advanced " +
+          (_video.currentTime - _changeTypeBoundary).toFixed(3) +
+          "s past the codec boundary, clearing the changeType stall watch",
+      );
+      clearChangeTypeWatch();
+      return;
+    }
+    restartChangeTypeSafetyTimer();
+  }
+
+  function handleChangeTypeStall(event) {
+    if (!_changeTypeWatchActive || _changeTypeBoundary === null) return;
+    if (
+      _video.currentTime <
+      _changeTypeBoundary - CHANGE_TYPE_STALL_TOLERANCE_S
+    ) {
+      // A stall before the codec boundary belongs to the previous
+      // representation, not to the changeType transition.
+      return;
+    }
+    logger.debug(
+      "playback reported '" +
+        event.type +
+        "' at the codec boundary, arming the " +
+        CHANGE_TYPE_STALL_GRACE_MS / 1000 +
+        "s stall grace window",
+    );
+    restartChangeTypeSafetyTimer();
+    clearChangeTypeGraceTimer();
+    _changeTypeGraceTimer = setTimeout(function () {
+      failChangeTypeTransition(
+        "changeType transition stalled (" +
+          event.type +
+          ") at the codec boundary " +
+          _changeTypeBoundary +
+          " for " +
+          _currentMimeCodec,
+      );
+    }, CHANGE_TYPE_STALL_GRACE_MS);
+  }
+
+  function handleChangeTypeRecovered() {
+    if (!_changeTypeWatchActive) return;
+    clearChangeTypeGraceTimer();
+  }
+
+  function clearChangeTypeSafetyTimer() {
+    if (_changeTypeSafetyTimer) {
+      clearTimeout(_changeTypeSafetyTimer);
+      _changeTypeSafetyTimer = null;
+    }
+  }
+
+  function clearChangeTypeGraceTimer() {
+    if (_changeTypeGraceTimer) {
+      clearTimeout(_changeTypeGraceTimer);
+      _changeTypeGraceTimer = null;
+    }
+  }
+
+  function clearChangeTypeWatch() {
+    clearChangeTypeSafetyTimer();
+    clearChangeTypeGraceTimer();
+    _changeTypeWatchActive = false;
+    _changeTypeBoundary = null;
+  }
+
+  /**
+   * Fail the transition cleanly: emit the diagnostic through the player's fatal
+   * error channel (which the harness turns into a FAIL on the running test)
+   * after dumping the player state for the run log. Never throws, and never
+   * falls back to another codec-change path.
+   */
+  function failChangeTypeTransition(diagnostic) {
+    clearChangeTypeWatch();
+    logger.error(
+      diagnostic +
+        "; currentTime=" +
+        _video.currentTime +
+        ", readyState=" +
+        _video.readyState +
+        ", networkState=" +
+        _video.networkState +
+        ", paused=" +
+        _video.paused +
+        ", buffered=" +
+        JSON.stringify(getBufferedRange(_sourceBuffer)) +
+        ", currentMimeCodec=" +
+        _currentMimeCodec,
+    );
+    dispatchVideoErrorEvent(new Error(diagnostic));
   }
 
   function getManifests() {
