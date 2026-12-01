@@ -8,6 +8,7 @@ var PLAYER_EVENT_START_BUFFERING = "onPlayerStartBuffering";
 var PLAYER_EVENT_TRIGGER_PLAY = "onPlayerTriggerPlay";
 var PLAYER_EVENT_TRIGGER_PAUSE = "onPlayerTriggerPause";
 var PLAYER_EVENT_PLAYBACK_RATE_CHANGE = "onPlaybackRateChange";
+var PLAYER_EVENT_ERROR = "onPlayerError";
 var CLOSE_BUFFER_EVENT = "close_buffer";
 var ALL_SEGMENTS_LOADED_EVENT = "onAllSegmentsLoaded";
 var MEDIA_SOURCE_SHOULD_REINITIALIZE = "media_source_should_reinitialize";
@@ -275,6 +276,9 @@ function Player(video, options) {
       });
       bufferManager.on(MEDIA_SOURCE_SHOULD_REINITIALIZE, function (payload) {
         _eventEmitter.dispatchEvent(MEDIA_SOURCE_SHOULD_REINITIALIZE, payload);
+      });
+      bufferManager.on("onVideoError", function (error) {
+        _eventEmitter.dispatchEvent(PLAYER_EVENT_ERROR, error);
       });
       var promises = [];
       for (let manifest of manifests) {
@@ -761,6 +765,7 @@ function Player(video, options) {
 Player.PLAYER_EVENT_START_BUFFERING = PLAYER_EVENT_START_BUFFERING;
 Player.PLAYER_EVENT_TRIGGER_PLAY = PLAYER_EVENT_TRIGGER_PLAY;
 Player.PLAYER_EVENT_PLAYBACK_RATE_CHANGE = PLAYER_EVENT_PLAYBACK_RATE_CHANGE;
+Player.PLAYER_EVENT_ERROR = PLAYER_EVENT_ERROR;
 Player.EVENT_CLOSE_BUFFER = CLOSE_BUFFER_EVENT;
 
 function BufferManager(manifests, mediaSource, video, options) {
