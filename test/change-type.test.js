@@ -92,13 +92,17 @@ function makeManifest(representations) {
 }
 
 function mockXHR() {
+  global.__requests = [];
   global.XMLHttpRequest = class {
     constructor() {
       this.status = 200;
       this.response = new ArrayBuffer(16);
     }
-    open() {}
+    open(method, url) {
+      this.url = url;
+    }
     send() {
+      global.__requests.push(this.url);
       setTimeout(() => this.onload && this.onload(), 0);
     }
     addEventListener() {}
@@ -195,6 +199,15 @@ test("a changeType that throws NotSupportedError fails cleanly with a diagnostic
   assert.match(errors[0].message, /changeType unsupported/);
   assert.match(errors[0].message, /NotSupportedError|unsupported mime type/);
   assert.strictEqual(bm.getCurrentMimeCodec(), AVC);
+
+  // The buffering path must stop: appending the new init segment to the old
+  // buffer would raise a second error and mask the diagnostic.
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(
+    !global.__requests.some((url) => /\/init-1$/.test(url)),
+    "no init segment fetch after a failed changeType: " +
+      JSON.stringify(global.__requests),
+  );
 });
 
 test("buffering ahead of playback does not arm the safety timeout while playback is still before the boundary", async (t) => {
