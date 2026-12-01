@@ -112,6 +112,19 @@ function DpctfTest(config) {
     return Promise.reject(error);
   }
 
+  function handleFatalPlayerError(error) {
+    if (_videoState === VIDEO_STATE_ERROR) return;
+    _videoState = VIDEO_STATE_ERROR;
+    var message = String((error && error.message) || error);
+    logger.error("player error: " + message);
+    failDpctfTests(_runningTests, message);
+    var currentTime = player.getCurrentTime();
+    updateQrCode(currentTime);
+    updateStatusText();
+    abortTests();
+    done();
+  }
+
   function checkMseAvailable(error) {
     if (error) return error;
     logger.info("checking MSE API support");
@@ -262,6 +275,8 @@ function DpctfTest(config) {
       player.on(Player.PLAYER_EVENT_PLAYBACK_RATE_CHANGE, function (rate) {
         logger.info("playback rate change: " + rate);
       });
+
+      player.on(Player.PLAYER_EVENT_ERROR, handleFatalPlayerError);
 
       function makeInitCallback(initCallback) {
         if (!initCallback) return null;
@@ -1047,6 +1062,26 @@ function checkMimeAndCodecSupport(manifest) {
 function checkMseSupport() {
   if ("MediaSource" in window) return;
   throw new Error("Media Source Extensions API not supported!");
+}
+
+/**
+ * Terminate every still-running WPT test as a clean FAIL carrying `message`.
+ *
+ * A fatal player error arrives asynchronously, outside the promise chain that
+ * would otherwise reach `handleError`. Marking the tests done without an
+ * assertion would report PASS, and leaving them running reports TIMEOUT;
+ * `step_func_done` + `assert_unreached` gives the intended FAIL with the
+ * diagnostic. Already-completed tests are left alone.
+ */
+function failDpctfTests(runningTests, message) {
+  var running = runningTests.slice();
+  for (var test of running) {
+    if (test.phase >= test.phases.COMPLETE) continue;
+    test.step_func_done(function () {
+      assert_unreached(message);
+    })();
+  }
+  runningTests.length = 0;
 }
 
 function InfoOverlay(element) {
