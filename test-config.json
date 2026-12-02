@@ -9,7 +9,7 @@
     "ts_max": 1000,
     "rates": [1.0, 1.1, 0.9],
     "rate_step": 5,
-    "frame_presented_tolerance": 0.2,
+    "rate_change_tolerance": 0.2,
     "tolerance": 150,
     "frame_tolerance": 1,
     "av_sync_tolerance": [40, -120],
