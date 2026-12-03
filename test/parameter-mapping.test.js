@@ -23,14 +23,14 @@ test("exposes the playback-rates parameters from the 'all' scope", () => {
       all: allConfig({
         rates: [1.0, 1.1, 0.9],
         rate_step: 5,
-        frame_presented_tolerance: 0.2,
+        rate_change_tolerance: 0.2,
       }),
     },
     { code: "playback-rates.html", path: "group/playback-rates__t1.html" },
   );
   assert.deepStrictEqual(params.rates, [1.0, 1.1, 0.9]);
   assert.strictEqual(params.rateStep, 5);
-  assert.strictEqual(params.framePresentedTolerance, 0.2);
+  assert.strictEqual(params.rateChangeTolerance, 0.2);
 });
 
 test("still exposes minBufferDuration and tsMax", () => {
@@ -70,7 +70,7 @@ test("rates default to undefined when not declared", () => {
   );
   assert.strictEqual(params.rates, undefined);
   assert.strictEqual(params.rateStep, undefined);
-  assert.strictEqual(params.framePresentedTolerance, undefined);
+  assert.strictEqual(params.rateChangeTolerance, undefined);
   assert.strictEqual(params.mseResetTolerance, undefined);
 });
 
