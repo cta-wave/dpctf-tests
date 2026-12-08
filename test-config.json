@@ -12,6 +12,7 @@
     "rate_change_tolerance": 0.2,
     "tolerance": 150,
     "frame_tolerance": 1,
+    "frame_presented_tolerance": 2,
     "av_sync_tolerance": [40, -120],
     "max_tolerance": 400,
     "max_consecutive_fails": 1,
